@@ -155,22 +155,31 @@ def scroll_to_bottom(
 
 
 def wait_for_amazon_list_items(
-    driver, pause_seconds: float = 1.5, max_attempts: int = 20
+    driver, pause_seconds: float = 1.5, quiet_checks: int = 7, max_attempts: int = 100
 ):
     """
-    Scroll down until no new content loads.
+    Scroll down until no new items have loaded for quiet_checks checks (~12s).
+
+    A single quiet check is not the end of the list, just a slow response.
     """
-    last_height = 0
+    last_count = -1
+    quiet = 0
 
     for _ in range(max_attempts):
+        # Lazy loading fires on scroll, so move away from the bottom and back
+        driver.execute_script("window.scrollBy(0, -800);")
+        sleep(0.2)
         driver.execute_script("window.scrollTo(0, document.body.scrollHeight);")
         sleep(pause_seconds)
 
-        new_height = driver.execute_script("return document.body.scrollHeight")
-        if new_height == last_height:
+        count = len(driver.find_elements(By.CSS_SELECTOR, "#g-items li"))
+        quiet = quiet + 1 if count == last_count else 0
+        if quiet >= quiet_checks:
             return
 
-        last_height = new_height
+        last_count = count
+
+    logger.warning("Wishlist still loading after %d scrolls", max_attempts)
 
 
 # -----------------------------

@@ -21,6 +21,7 @@ from sqlalchemy.engine import Engine
 
 logger = logging.getLogger(__name__)
 
+MAX_ATTEMPTS = 3
 
 AMAZON_WISHLIST_URLS = [
     "https://www.amazon.com/hz/wishlist/ls/1VHVB48YFSXWJ?ref_=wl_share",  # Books Wish List
@@ -79,12 +80,8 @@ def _extract_products_from_page(driver) -> List[Dict[str, str]]:
     return products
 
 
-def update_amazon_product_list(engine: Engine) -> None:
-    """
-    Refresh the Amazon product list in the database.
-    """
-    logger.info("Starting Amazon product list update")
-
+def _scrape_wishlists() -> List[Dict[str, str]]:
+    """Load every wishlist once and return the products found."""
     all_products: List[Dict[str, str]] = []
 
     for url in AMAZON_WISHLIST_URLS:
@@ -100,6 +97,40 @@ def update_amazon_product_list(engine: Engine) -> None:
             all_products.extend(products)
 
             logger.info("Extracted %d products", len(products))
+
+    return all_products
+
+
+def update_amazon_product_list(engine: Engine) -> None:
+    """
+    Refresh the Amazon product list in the database.
+    """
+    logger.info("Starting Amazon product list update")
+
+    with engine.connect() as connection:
+        previous_count = connection.execute(
+            text("SELECT COUNT(*) FROM product WHERE store = 'Amazon'")
+        ).scalar()
+
+    # Wishlists sometimes load partially. Fewer products than last time means a
+    # partial load or a real removal: look again, and accept it if it persists.
+    products_by_id: Dict[str, Dict[str, str]] = {}
+
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        products_by_id.update({p["id"]: p for p in _scrape_wishlists()})
+
+        if len(products_by_id) >= previous_count:
+            break
+
+        logger.warning(
+            "Found %d Amazon products, had %d (attempt %d/%d)",
+            len(products_by_id),
+            previous_count,
+            attempt,
+            MAX_ATTEMPTS,
+        )
+
+    all_products = list(products_by_id.values())
 
     if not all_products:
         logger.warning("No Amazon products found — skipping DB update")
