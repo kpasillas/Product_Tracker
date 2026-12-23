@@ -43,12 +43,11 @@ def _extract_price_from_page(wait) -> float:
         )
 
         for box_group in box_groups:
-            if box_group.find_elements(By.CLASS_NAME, "a-price-whole"):
-                price = float(
-                    box_group.find_elements(By.CLASS_NAME, "a-price-whole")[0].text
-                    + "."
-                    + box_group.find_elements(By.CLASS_NAME, "a-price-fraction")[0].text
-                )
+            whole = box_group.find_elements(By.CLASS_NAME, "a-price-whole")
+            fraction = box_group.find_elements(By.CLASS_NAME, "a-price-fraction")
+            # Selenium's .text is "" for hidden elements: skip collapsed boxes
+            if whole and fraction and whole[0].text:
+                price = float(whole[0].text.replace(",", "") + "." + fraction[0].text)
                 break
 
         return price
@@ -62,13 +61,15 @@ def _extract_price_from_page(wait) -> float:
             price_text = toggle.find_element(By.CLASS_NAME, "slot-price").text
 
             try:
-                prices[title] = float(price_text.split("$")[-1])
+                prices[title] = float(price_text.split("$")[-1].replace(",", ""))
             except (TypeError, ValueError):
-                prices[title] = None
+                prices[title] = -1.0  # price.price is NOT NULL
 
             extra_messages = toggle.find_elements(By.CLASS_NAME, "slot-extraMessage")
             if extra_messages and "$" in extra_messages[0].text:
-                prices[title] = float(extra_messages[0].text.split("$")[1].split()[0])
+                prices[title] = float(
+                    extra_messages[0].text.split("$")[1].split()[0].replace(",", "")
+                )
 
         return prices.get(
             "Kindle",
@@ -104,6 +105,11 @@ def get_product_price(url: str) -> float:
                     return -1.0
 
                 sleep(RETRY_DELAY_SECONDS)
+
+            except Exception:
+                # One odd page must not cost the whole report
+                logger.exception("Could not parse price for %s", url)
+                return -1.0
 
 
 def update_amazon_product_price(engine: Engine, report_record: Dict) -> None:
