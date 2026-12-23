@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 
 import logging
+import re
 from time import sleep
-from typing import Dict, List
+from typing import Dict, List, Tuple
 
 from selenium.webdriver.common.by import By
-from selenium.webdriver.support import expected_conditions as EC
 from selenium.common.exceptions import TimeoutException
 
 from sqlalchemy import MetaData, Table, text
@@ -20,6 +20,25 @@ AMAZON_PRODUCT_URL_BASE = "https://amazon.com/dp/"
 MAX_RETRIES = 3
 RETRY_DELAY_SECONDS = 5
 
+BOOK_FORMATS = ("Kindle", "Paperback", "Hardcover")  # in order of preference
+OLD_FORMAT_SELECTOR = ".a-button.a-spacing-none.a-button-toggle.format"
+SWATCH_SELECTOR = ".text-swatch-container"  # book formats since Dec 2026
+BOX_SELECTOR = ".a-box-group"
+
+
+def _preferred_book_price(prices: Dict[str, float]) -> float:
+    return next((prices[f] for f in BOOK_FORMATS if f in prices), -1.0)
+
+
+def _parse_swatch(text: str) -> Tuple[str, float]:
+    """Split e.g. "Kindle\\n$7.25 with 55 percent savings\\n$7.25" into name and price."""
+    title = text.strip().split("\n")[0].strip()
+    # Kindle Unlimited titles lead with $0.00: prefer the "$x to buy" price
+    match = re.search(r"\$([\d,]+\.\d{2}) to buy", text) or re.search(
+        r"\$([\d,]+\.\d{2})", text
+    )
+    return title, float(match[1].replace(",", "")) if match else -1.0
+
 
 def _extract_price_from_page(wait) -> float:
     """
@@ -28,21 +47,28 @@ def _extract_price_from_page(wait) -> float:
     Preference order:
         Kindle > Paperback > Hardcover
     """
-    try:  # First try "books" format
-        toggles = wait.until(
-            EC.presence_of_all_elements_located(
-                (By.CLASS_NAME, "a-button.a-spacing-none.a-button-toggle.format")
-            )
+    # One wait for any known layout, rather than a full timeout per layout
+    driver = wait.until(
+        lambda d: d.find_elements(
+            By.CSS_SELECTOR, f"{OLD_FORMAT_SELECTOR}, {SWATCH_SELECTOR}, {BOX_SELECTOR}"
         )
+        and d
+    )
 
-    except:  # Then check for "non-books" format
+    swatches = dict(
+        _parse_swatch(swatch.text)
+        for swatch in driver.find_elements(By.CSS_SELECTOR, SWATCH_SELECTOR)
+    )
+    # Non-books use swatches too, for size, color, etc.
+    if any(book_format in swatches for book_format in BOOK_FORMATS):
+        return _preferred_book_price(swatches)
+
+    toggles = driver.find_elements(By.CSS_SELECTOR, OLD_FORMAT_SELECTOR)
+
+    if not toggles:  # "non-books" format
         price = -1.0
 
-        box_groups = wait.until(
-            EC.presence_of_all_elements_located((By.CLASS_NAME, "a-box-group"))
-        )
-
-        for box_group in box_groups:
+        for box_group in driver.find_elements(By.CSS_SELECTOR, BOX_SELECTOR):
             whole = box_group.find_elements(By.CLASS_NAME, "a-price-whole")
             fraction = box_group.find_elements(By.CLASS_NAME, "a-price-fraction")
             # Selenium's .text is "" for hidden elements: skip collapsed boxes
@@ -52,7 +78,7 @@ def _extract_price_from_page(wait) -> float:
 
         return price
 
-    else:  # Execute "books" format logic
+    else:  # older "books" format
         prices: Dict[str, float] = {}
 
         for toggle in toggles:
@@ -71,10 +97,7 @@ def _extract_price_from_page(wait) -> float:
                     extra_messages[0].text.split("$")[1].split()[0].replace(",", "")
                 )
 
-        return prices.get(
-            "Kindle",
-            prices.get("Paperback", prices.get("Hardcover", -1.0)),
-        )
+        return _preferred_book_price(prices)
 
 
 def get_product_price(url: str) -> float:
