@@ -3,6 +3,8 @@
 
 from unittest.mock import MagicMock, patch
 
+from selenium.common.exceptions import TimeoutException, WebDriverException
+
 import update_amazon_product_price as amazon
 
 
@@ -56,14 +58,31 @@ assert parse(swatches=["Kindle\nSee available options", *OTHERS]) == -1.0
 # Size swatches on a non-book must not be mistaken for formats
 assert parse(box("349", "99"), swatches=["9 Wide\n$310.00", "10\n$349.99"]) == 349.99
 
+
+
+def scrape(*outcomes, ids="ab"):
+    """Prices for ids, and browsers opened, given each page's price or error."""
+    with (
+        patch.object(amazon, "create_webdriver") as create,
+        patch.object(amazon, "safe_get"),
+        patch.object(amazon, "random_delay"),
+        patch.object(amazon, "sleep"),
+        patch.object(amazon, "logger"),
+        patch.object(amazon, "_extract_price_from_page", side_effect=outcomes),
+    ):
+        prices = amazon.get_product_prices(list(ids))
+        assert create.return_value.quit.call_count == create.call_count
+        return list(prices.values()), create.call_count
+
+
+crash = WebDriverException("tab crashed")
+slow = TimeoutException()
+assert scrape(1.0, 2.0) == ([1.0, 2.0], 1)  # one browser for everything
+assert scrape(slow, 1.0, 2.0) == ([1.0, 2.0], 1)
+assert scrape(slow, slow, slow, 2.0) == ([-1.0, 2.0], 1)
 # An unexpected parse error costs one price, not the whole run
-with (
-    patch.object(amazon, "create_webdriver"),
-    patch.object(amazon, "safe_get"),
-    patch.object(amazon, "random_delay"),
-    patch.object(amazon, "_extract_price_from_page", side_effect=ValueError("boom")),
-    patch.object(amazon.logger, "exception"),
-):
-    assert amazon.get_product_price("x") == -1.0
+assert scrape(ValueError("boom"), 2.0) == ([-1.0, 2.0], 1)
+assert scrape(crash, 1.0, 2.0) == ([1.0, 2.0], 2)  # crash: same product, new browser
+assert scrape(crash, crash, 2.0) == ([-1.0, 2.0], 3)
 
 print("all amazon price checks passed")
