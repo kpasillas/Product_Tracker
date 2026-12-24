@@ -32,7 +32,8 @@ def _preferred_book_price(prices: Dict[str, float]) -> float:
 
 def _parse_swatch(text: str) -> Tuple[str, float]:
     """Split e.g. "Kindle\\n$7.25 with 55 percent savings\\n$7.25" into name and price."""
-    title = text.strip().split("\n")[0].strip()
+    # Hidden swatches come as raw text: spaces, not newlines, after the name
+    title = re.split(r"\n|\s{2,}", text.strip())[0]
     # Kindle Unlimited titles lead with $0.00: prefer the "$x to buy" price
     match = re.search(r"\$([\d,]+\.\d{2}) to buy", text) or re.search(
         r"\$([\d,]+\.\d{2})", text
@@ -56,11 +57,13 @@ def _extract_price_from_page(wait) -> float:
     )
 
     swatches = dict(
-        _parse_swatch(swatch.text)
+        # Not .text, which is "" for hidden swatches and would lose e.g. Kindle
+        _parse_swatch(swatch.get_attribute("innerText"))
         for swatch in driver.find_elements(By.CSS_SELECTOR, SWATCH_SELECTOR)
     )
     # Non-books use swatches too, for size, color, etc.
     if any(book_format in swatches for book_format in BOOK_FORMATS):
+        logger.info("Book formats: %s", swatches)
         return _preferred_book_price(swatches)
 
     toggles = driver.find_elements(By.CSS_SELECTOR, OLD_FORMAT_SELECTOR)
