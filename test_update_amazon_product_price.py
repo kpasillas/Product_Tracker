@@ -49,6 +49,9 @@ HIDDEN_KINDLE = "   Kindle          $11.99 with 40 percent savings $11.99   Avai
 assert parse(swatches=[*OTHERS, HIDDEN_KINDLE]) == 11.99
 assert parse(swatches=["Hardcover\n$1,250.00\n$1,250.00"]) == 1250.0
 assert parse(swatches=["Kindle\n$0.00\nor $7.25 to buy"]) == 7.25
+assert parse(swatches=["  Kindle    $0.00   or $8.99   \n  to buy  "]) == 8.99  # hidden
+assert parse(swatches=["Kindle\n$0.00\nKindle Unlimited\n$8.99"]) == 8.99
+assert parse(swatches=["Kindle\n$0.00\nKindle Unlimited", *OTHERS]) == -1.0
 assert parse(swatches=["Kindle\nSee available options", *OTHERS]) == -1.0
 # Size swatches on a non-book must not be mistaken for formats
 assert parse(box("349", "99"), swatches=["9 Wide\n$310.00", "10\n$349.99"]) == 349.99
