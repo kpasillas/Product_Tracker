@@ -34,11 +34,12 @@ def _parse_swatch(text: str) -> Tuple[str, float]:
     """Split e.g. "Kindle\\n$7.25 with 55 percent savings\\n$7.25" into name and price."""
     # Hidden swatches come as raw text: spaces, not newlines, after the name
     title = re.split(r"\n|\s{2,}", text.strip())[0]
-    # Kindle Unlimited titles lead with $0.00: prefer the "$x to buy" price
-    match = re.search(r"\$([\d,]+\.\d{2}) to buy", text) or re.search(
+    # Kindle Unlimited titles lead with $0.00, which is not the price to buy
+    prices = re.findall(r"\$([\d,]+\.\d{2})\s+to\s+buy", text) + re.findall(
         r"\$([\d,]+\.\d{2})", text
     )
-    return title, float(match[1].replace(",", "")) if match else -1.0
+    amounts = (float(price.replace(",", "")) for price in prices)
+    return title, next((amount for amount in amounts if amount), -1.0)
 
 
 def _extract_price_from_page(wait) -> float:
