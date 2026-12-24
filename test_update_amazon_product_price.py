@@ -18,7 +18,9 @@ def box(whole, fraction="00"):
 def parse(*boxes, swatches=()):
     found = {
         amazon.BOX_SELECTOR: list(boxes),
-        amazon.SWATCH_SELECTOR: [MagicMock(text=text) for text in swatches],
+        amazon.SWATCH_SELECTOR: [
+            MagicMock(**{"get_attribute.return_value": text}) for text in swatches
+        ],
     }
     driver = MagicMock()
     driver.find_elements.side_effect = lambda _, css: found.get(css, [])
@@ -43,6 +45,8 @@ OTHERS = [
 UNPRICED = "   Mass Market Paperback              See available options       "
 assert parse(swatches=[*OTHERS, KINDLE, UNPRICED]) == 11.99
 assert parse(box("", ""), swatches=OTHERS) == 20.0
+HIDDEN_KINDLE = "   Kindle          $11.99 with 40 percent savings $11.99   Available instantly"
+assert parse(swatches=[*OTHERS, HIDDEN_KINDLE]) == 11.99
 assert parse(swatches=["Hardcover\n$1,250.00\n$1,250.00"]) == 1250.0
 assert parse(swatches=["Kindle\n$0.00\nor $7.25 to buy"]) == 7.25
 assert parse(swatches=["Kindle\nSee available options", *OTHERS]) == -1.0
