@@ -6,10 +6,11 @@ from time import sleep
 from typing import Dict, List, Tuple
 
 from selenium.webdriver.common.by import By
-from selenium.common.exceptions import TimeoutException
+from selenium.common.exceptions import TimeoutException, WebDriverException
 
 from sqlalchemy import MetaData, Table, text
 from sqlalchemy.engine import Engine
+from urllib3.exceptions import HTTPError
 
 from selenium_utils import create_webdriver, create_wait, safe_get, random_delay
 
@@ -104,39 +105,71 @@ def _extract_price_from_page(wait) -> float:
         return _preferred_book_price(prices)
 
 
-def get_product_price(url: str) -> float:
+def get_product_price(driver, url: str) -> float:
     """
     Retrieve a product price from an Amazon product page.
 
     Returns:
         float: price, or -1.0 after retry exhaustion
+    Raises:
+        WebDriverException, HTTPError: the browser crashed or stopped responding
     """
-    with create_webdriver() as driver:
-        for attempt in range(1, MAX_RETRIES + 1):
-            try:
-                wait = create_wait(driver)
-                safe_get(driver, url)
-                random_delay()
-                return _extract_price_from_page(wait)
+    wait = create_wait(driver)
 
-            except TimeoutException:
-                logger.warning(
-                    "Timeout loading %s (attempt %d/%d)",
-                    url,
-                    attempt,
-                    MAX_RETRIES,
-                )
+    for attempt in range(1, MAX_RETRIES + 1):
+        try:
+            safe_get(driver, url)
+            random_delay()
+            return _extract_price_from_page(wait)
 
-                if attempt == MAX_RETRIES:
-                    logger.error("Max retries exceeded for %s", url)
-                    return -1.0
+        except TimeoutException:
+            logger.warning(
+                "Timeout loading %s (attempt %d/%d)",
+                url,
+                attempt,
+                MAX_RETRIES,
+            )
 
+            if attempt < MAX_RETRIES:
                 sleep(RETRY_DELAY_SECONDS)
 
-            except Exception:
-                # One odd page must not cost the whole report
-                logger.exception("Could not parse price for %s", url)
-                return -1.0
+        except (WebDriverException, HTTPError):
+            raise
+
+        except Exception:
+            # One odd page must not cost the whole report
+            logger.exception("Could not parse price for %s", url)
+            return -1.0
+
+    logger.error("Max retries exceeded for %s", url)
+    return -1.0
+
+
+def get_product_prices(product_ids: List[str]) -> Dict[str, float]:
+    """
+    Fetch all prices in one browser: Amazon stalls the first visit of each new one.
+    """
+    prices = {}
+    driver = create_webdriver()
+
+    try:
+        for product_id in product_ids:
+            prices[product_id] = -1.0
+
+            for _ in range(2):  # a crash gets one more try, in a new browser
+                try:
+                    prices[product_id] = get_product_price(
+                        driver, AMAZON_PRODUCT_URL_BASE + product_id
+                    )
+                    break
+                except (WebDriverException, HTTPError):
+                    logger.exception("Browser failed on %s, restarting it", product_id)
+                    driver.quit()
+                    driver = create_webdriver()
+    finally:
+        driver.quit()
+
+    return prices
 
 
 def update_amazon_product_price(engine: Engine, report_record: Dict) -> None:
@@ -157,18 +190,10 @@ def update_amazon_product_price(engine: Engine, report_record: Dict) -> None:
         logger.warning("No Amazon products found — skipping price update")
         return
 
-    price_rows: List[Dict[str, float]] = []
-
-    for product_id in product_ids:
-        price = get_product_price(AMAZON_PRODUCT_URL_BASE + product_id)
-
-        price_rows.append(
-            {
-                "report_id": report_id,
-                "product_id": product_id,
-                "price": price,
-            }
-        )
+    price_rows = [
+        {"report_id": report_id, "product_id": product_id, "price": price}
+        for product_id, price in get_product_prices(product_ids).items()
+    ]
 
     with engine.begin() as connection:
         connection.execute(
